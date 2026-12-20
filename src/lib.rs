@@ -1,4 +1,7 @@
-//! Read original public files pinned by repository, commit, path, size and digest.
+//! Read GitHub files pinned by host, repository, commit, path, size and digest.
+mod auth;
+mod transport;
+
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -31,11 +34,44 @@ pub const SELECTOR_SCHEMA: &str = include_str!("../descriptor/selector-v1.json")
 pub const CONNECTION_SCHEMA: &str = include_str!("../descriptor/connection-v1.json");
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
+    #[serde(default = "github_host")]
+    host: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "secret_reference"
+    )]
+    credentials_secret_ref: Option<SecretReference>,
     repository: String,
     commit: String,
     files: Vec<File>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretReference {
+    name: String,
+}
+
+// Only omission selects anonymous access. Reject an explicit null Secret.
+fn secret_reference<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SecretReference>, D::Error> {
+    SecretReference::deserialize(d).map(Some)
+}
+
+fn github_host() -> String {
+    "github.com".into()
+}
+
+fn api_base(host: &str) -> String {
+    if host == "github.com" || host.ends_with(".ghe.com") {
+        format!("https://api.{host}")
+    } else {
+        format!("https://{host}/api/v3")
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,9 +88,54 @@ struct Selection {
     path: String,
 }
 
+enum Access {
+    Public(Client),
+    Authenticated(auth::Credentials),
+}
+
+fn client(ca: Option<&[u8]>) -> Result<Client> {
+    let mut builder = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .user_agent("prokrust-connector-github");
+    let bad_ca = || {
+        Failure::invalid(
+            "SOURCE_CA_INVALID",
+            "expected a PEM bundle of trusted CA certificates",
+        )
+    };
+    if let Some(pem) = ca {
+        let roots = reqwest::Certificate::from_pem_bundle(pem).map_err(|_| bad_ca())?;
+        if roots.is_empty() {
+            return Err(bad_ca());
+        }
+        builder = builder.tls_built_in_root_certs(false);
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+    }
+    #[cfg(test)]
+    let builder = tests::test_client(builder);
+    builder.build().map_err(|_| {
+        if ca.is_some() {
+            bad_ca()
+        } else {
+            unavailable()
+        }
+    })
+}
+
 pub struct GitHub {
     config: Config,
-    client: Client,
+    access: Access,
     #[cfg(test)]
     fixture: Option<Bytes>,
 }
@@ -72,26 +153,17 @@ impl GitHub {
         {
             return Err(Failure::invalid(
                 "SOURCE_CONFIG_INVALID",
-                "expected a public repository, full commit and unique file paths with size and digest",
+                "expected a valid GitHub host, credential binding, repository, full commit and unique pinned files",
             ));
         }
-        let client = Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .user_agent("prokrust-connector-github")
-            .build()
-            .map_err(|_| unavailable())?;
+        let access = if config.credentials_secret_ref.is_some() {
+            Access::Authenticated(auth::Credentials::new())
+        } else {
+            Access::Public(client(None)?)
+        };
         Ok(Self {
             config,
-            client,
+            access,
             #[cfg(test)]
             fixture: None,
         })
@@ -121,16 +193,33 @@ impl GitHub {
     }
 
     fn locator(&self, file: &File) -> String {
-        // Only admitted, URL-safe manifest entries contribute to the fixed origin.
-        format!(
-            "https://raw.githubusercontent.com/{}/{}/{}",
-            self.config.repository, self.config.commit, file.path
-        )
+        let config = &self.config;
+        match self.access {
+            Access::Public(_) => format!(
+                "https://raw.githubusercontent.com/{}/{}/{}",
+                config.repository, config.commit, file.path
+            ),
+            Access::Authenticated(_) => format!(
+                "{}/repos/{}/contents/{}?ref={}",
+                api_base(&config.host),
+                config.repository,
+                file.path,
+                config.commit
+            ),
+        }
     }
 
     fn view(&self, file: &File, required: Option<&SourceView>) -> Result<SourceView> {
         let consistency = Consistency::AtomicSourceSnapshot.into();
-        let source_identity = format!("github://{}/{}", self.config.repository, file.path);
+        // Retain the original github.com identity across credential changes.
+        let source_identity = if self.config.host == "github.com" {
+            format!("github://{}/{}", self.config.repository, file.path)
+        } else {
+            format!(
+                "github+https://{}/{}/{}",
+                self.config.host, self.config.repository, file.path
+            )
+        };
         let snapshot_descriptor =
             format!("v1:{}:{}:{}", self.config.commit, file.bytes, file.sha256).into_bytes();
         match required {
@@ -152,18 +241,41 @@ impl GitHub {
         }
     }
 
-    async fn request(&self, method: Method, file: &File) -> Result<Response> {
+    async fn request(
+        &self,
+        method: Method,
+        file: &File,
+        context: &AttemptContext,
+    ) -> Result<Response> {
         #[cfg(test)]
         if let Some(body) = &self.fixture {
+            context.source_request()?;
             return Ok(http::Response::new(body.clone()).into());
         }
-        let response = self
-            .client
-            .request(method, self.locator(file))
-            .header(header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
+        let locator = self.locator(file);
+        let response = match &self.access {
+            Access::Public(client) => {
+                let request = client
+                    .request(method, locator)
+                    .header(header::ACCEPT_ENCODING, "identity");
+                transport::send(request, context).await?
+            }
+            Access::Authenticated(credentials) => {
+                let (client, auth) = credentials
+                    .authorize(&self.config.host, &self.config.repository, context)
+                    .await?;
+                let request = client
+                    .request(method, locator)
+                    .header(header::ACCEPT_ENCODING, "identity")
+                    .header(header::ACCEPT, "application/vnd.github.raw+json")
+                    .header(header::AUTHORIZATION, auth.clone());
+                let response = transport::send(request, context).await?;
+                if response.status() == StatusCode::UNAUTHORIZED {
+                    credentials.invalidate(&auth).await;
+                }
+                response
+            }
+        };
         file.check_response(response)
     }
 }
@@ -178,33 +290,9 @@ impl File {
     }
 
     fn check_response(&self, response: Response) -> Result<Response> {
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::NOT_FOUND => {
-                return Err(Failure::new(
-                    ErrorCode::NotFound,
-                    "SOURCE_NOT_FOUND",
-                    "public file not found at the configured commit",
-                ));
-            }
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err(Failure::new(
-                    ErrorCode::PermissionDenied,
-                    "SOURCE_ACCESS_DENIED",
-                    "GitHub refused anonymous access",
-                ));
-            }
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT => {
-                return Err(unavailable());
-            }
-            status if status.is_server_error() => return Err(unavailable()),
-            _ => {
-                return Err(Failure::new(
-                    ErrorCode::FailedPrecondition,
-                    "SOURCE_REQUEST_REJECTED",
-                    "expected a direct GitHub file response",
-                ));
-            }
+        transport::status(&response)?;
+        if response.status() != StatusCode::OK {
+            return Err(transport::rejected());
         }
         // A HEAD response has an empty body. Use the advertised resource length
         // if available, then verify the bytes independently during staging.
@@ -262,8 +350,8 @@ fn changed() -> Failure {
 #[async_trait]
 impl SourceDiscovery for GitHub {
     async fn probe(&self, context: &AttemptContext) -> Result<ProbeConnectionResponse> {
-        context.source_request()?;
-        self.request(Method::HEAD, &self.config.files[0]).await?;
+        self.request(Method::HEAD, &self.config.files[0], context)
+            .await?;
         Ok(ProbeConnectionResponse {
             usable: true,
             ..Default::default()
@@ -322,8 +410,7 @@ impl SourceDiscovery for GitHub {
         context: &AttemptContext,
     ) -> Result<InspectSourceResponse> {
         let file = self.select(selector)?;
-        context.source_request()?;
-        self.request(Method::HEAD, file).await?;
+        self.request(Method::HEAD, file, context).await?;
         Ok(InspectSourceResponse {
             detected_formats: vec![file.format().into()],
             metadata: SourceMetadata {
@@ -394,8 +481,7 @@ impl PartitionedSource for GitHub {
         }
         self.view(file, Some(&plan.source_view))?;
         context.require_source_capacity(file.bytes)?;
-        context.source_request()?;
-        let response = self.request(Method::GET, file).await?;
+        let response = self.request(Method::GET, file, context).await?;
         let locator = self.locator(file);
         let input = OriginalInput {
             source: SourceObject {
@@ -415,7 +501,7 @@ impl PartitionedSource for GitHub {
     }
 
     async fn release(&self, _input: &ExecutionInput, _plan: Option<&ScanPlan>) -> Result<()> {
-        // Public commit pins allocate no upstream resources.
+        // Commit pins allocate no upstream resources.
         Ok(())
     }
 }

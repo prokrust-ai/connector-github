@@ -9,9 +9,20 @@ async fn verify_public_files() {
         serde_json::from_str(include_str!("../examples/uci-retail.json")).unwrap();
     let source = GitHub::new(serde_json::from_value(resource["spec"].take()).unwrap()).unwrap();
     assert_eq!(source.config.files.len(), 4);
+    let Access::Public(client) = &source.access else {
+        panic!("expected public access")
+    };
     for file in &source.config.files {
-        source.request(Method::HEAD, file).await.unwrap();
-        let response = source.request(Method::GET, file).await.unwrap();
+        let request = |method| {
+            client
+                .request(method, source.locator(file))
+                .header(header::ACCEPT_ENCODING, "identity")
+        };
+        file.check_response(request(Method::HEAD).send().await.unwrap())
+            .unwrap();
+        let response = file
+            .check_response(request(Method::GET).send().await.unwrap())
+            .unwrap();
         let mut stream = file.verified(response, |_| Ok(()));
         while stream.try_next().await.unwrap().is_some() {}
         println!("verified {} ({} bytes)", file.path, file.bytes);
@@ -22,6 +33,8 @@ const CSV: &[u8] = b"id,value\n1,42\n";
 
 fn fixture(body: &'static [u8]) -> GitHub {
     let mut source = GitHub::new(Config {
+        host: github_host(),
+        credentials_secret_ref: None,
         repository: "acme/sales".into(),
         commit: "a".repeat(40),
         files: vec![File {
@@ -123,5 +136,46 @@ fn only_direct_identity_responses_with_consistent_size_are_accepted() {
             file.check_response(response).unwrap_err().reason(),
             "SOURCE_CHANGED"
         );
+    }
+}
+
+mod https;
+pub(super) use https::test_client;
+
+#[test]
+fn host_partitions_snapshot_identity_without_changing_public_pins() {
+    let public = fixture(CSV);
+    let view = public.view(&public.config.files[0], None).unwrap();
+    assert_eq!(view.source_identity, "github://acme/sales/v1/data.csv");
+    for (host, api) in [
+        ("github.com", "https://api.github.com"),
+        ("retail.ghe.com", "https://api.retail.ghe.com"),
+        ("git.example.org", "https://git.example.org/api/v3"),
+        ("notghe.com", "https://notghe.com/api/v3"),
+    ] {
+        let mut cfg = json!(public.config);
+        cfg["host"] = json!(host);
+        cfg["credentialsSecretRef"] = json!({"name":"reader"});
+        let source = GitHub::new(serde_json::from_value(cfg).unwrap()).unwrap();
+        let file = &source.config.files[0];
+        assert_eq!(
+            source.locator(file),
+            format!(
+                "{api}/repos/acme/sales/contents/v1/data.csv?ref={}",
+                "a".repeat(40)
+            )
+        );
+        assert_eq!(source.view(file, Some(&view)).is_ok(), host == "github.com");
+    }
+}
+
+#[test]
+fn invalid_custom_ca_never_falls_back_to_platform_trust() {
+    for bundle in [
+        b"not a certificate".as_slice(),
+        b"",
+        b"-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+    ] {
+        assert!(client(Some(bundle)).is_err());
     }
 }

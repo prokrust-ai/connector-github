@@ -15,12 +15,49 @@ seen by the network policy. Set `runtimeServiceAccountName` to
 `prokrust-connector-runtime-github` and give that account staging access
 in each workspace.
 
-The default runtime `egress` list allows DNS only. Keep DNS and add
-approved TCP 443 destinations for `raw.githubusercontent.com` plus any
-required artifact storage and identity endpoints. A standard Kubernetes
-NetworkPolicy needs IP ranges. If you use a hostname policy, apply that
-policy with your networking provider. GitHub requests go directly to the
-raw file host without a source Secret or a proxy.
+## Source access and egress
+
+The runtime `egress` list allows only DNS by default. Keep DNS, add storage
+and identity endpoints for staging, then allow TCP 443 to the destinations
+you use. Requests go directly over HTTPS. The client ignores proxy settings
+and refuses redirects.
+
+| Source | Runtime destination |
+| --- | --- |
+| Anonymous public files | `raw.githubusercontent.com` |
+| GitHub.com with a token or App | `api.github.com` |
+| Enterprise Cloud tenant `retail.ghe.com` | `api.retail.ghe.com` |
+| Enterprise Server at `github.corp.example` | `github.corp.example` |
+
+Use approved IP ranges with Kubernetes NetworkPolicy, or configure DNS
+names with a networking provider that supports them. Check address changes
+if requests start timing out. Keep the cluster clock synchronized for
+GitHub App authentication and rate-limit reset times.
+
+Use a dedicated workspace Secret for each approved source binding.
+[Create a token or App Secret](../../README.md#authenticate-a-repository)
+with the exact host and repository. The controller mounts it read-only on
+runtime Pods. The source Secret needs no special label. Names starting with
+`connector-` or `prokrust-connector-runtime-artifact-`, and the names
+`prokrust-connector-planner-tls` and `prokrust-connector-executor-tls`, are
+reserved. Use a separate identity for staging.
+
+Restrict who can create connections or edit Secrets. Limit custom hostnames
+and Secret references to approved combinations using workspace admission
+policy. A caller who can select a source binding can request reads from it.
+For Enterprise Server, a supplied `ca.crt` bundle replaces the system trust
+roots for that source. Include all required CA certificates.
+
+## Upgrade from 1.0.0
+
+Apply the new CRD before the controller chart. Verify the signed provider
+and [external image evidence](https://github.com/prokrust-ai/helm-charts/blob/main/charts/prokrust-system/README.md#external-evidence)
+for the new image. Retain evidence for any older digest still registered
+during the rollout. Once the new runtime is ready, verify an existing public
+connection and probe a newly created authenticated connection. The original
+public manifest and Table selectors remain valid without credentials.
+
+## Pod placement
 
 Set `imagePullSecrets`, `nodeSelector`, and `tolerations` for the controller
 Pod. Set `runtimeNodeSelector` and `runtimeTolerations` for runtime Pods.
@@ -29,7 +66,7 @@ Runtime Pods use the image pull secrets of their workspace ServiceAccount.
 ## Manage the runtime ServiceAccount
 
 When a separate installer manages the runtime ServiceAccount in a workspace,
-set its exact Kubernetes username under that workspace name. For example:
+set its exact Kubernetes username under that workspace name. This example allows the installer in `platform` to manage the account in `analytics`.
 
 ```yaml
 runtimeServiceAccountManagers:

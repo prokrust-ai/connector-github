@@ -57,7 +57,7 @@ fn unsafe_or_ambiguous_paths_fail_for_both_connection_and_selector() {
 }
 
 #[test]
-fn only_bounded_immutable_anonymous_manifests_are_accepted() {
+fn only_bounded_immutable_manifests_are_accepted() {
     for (field, value) in [
         ("repository", json!("https://github.com/org/repo")),
         ("repository", json!("a/b/c")),
@@ -67,7 +67,17 @@ fn only_bounded_immutable_anonymous_manifests_are_accepted() {
         ("commit", json!("main")),
         ("commit", json!("A".repeat(40))),
         ("commit", json!("a".repeat(39))),
-        ("credentialsSecretRef", json!({"name":"token"})),
+        ("credentialsSecretRef", Value::Null),
+        ("credentialsSecretRef", json!({})),
+        ("credentialsSecretRef", json!({"name":""})),
+        (
+            "credentialsSecretRef",
+            json!({"name":"reader","namespace":"other"}),
+        ),
+        ("credentialsSecretRef", json!({"name":"x".repeat(254)})),
+        ("credentialsSecretRef", json!({"name":"other/reader"})),
+        ("token", json!("inline")),
+        ("host", json!("enterprise.example.org")),
         ("endpoint", json!("https://example.com")),
         ("files", json!([])),
         ("files", json!(vec![retail()["files"][0].clone(); 65])),
@@ -90,4 +100,74 @@ fn only_bounded_immutable_anonymous_manifests_are_accepted() {
     let mut duplicate = retail();
     duplicate["files"][1]["path"] = duplicate["files"][0]["path"].clone();
     assert!(!valid(duplicate));
+}
+
+#[test]
+fn authenticated_example_only_adds_a_hostname_and_workspace_secret_reference() {
+    let doc: Value =
+        serde_json::from_str(include_str!("../examples/uci-retail-authenticated.json")).unwrap();
+    let mut expected = retail();
+    expected["host"] = json!("github.com");
+    expected["credentialsSecretRef"] = json!({"name":"github-retail-reader"});
+    assert_eq!(doc["spec"], expected);
+    assert!(valid(expected));
+}
+
+#[test]
+fn anonymous_access_is_limited_to_github_com() {
+    let mut config = retail();
+    config["host"] = json!("github.com");
+    assert!(valid(config.clone()));
+    for host in ["retail.ghe.com", "git-hub.example.org"] {
+        config["host"] = json!(host);
+        assert!(!valid(config.clone()));
+    }
+    let mut config = retail();
+    config["credentialsSecretRef"] = json!({"name":"github.reader"});
+    assert!(valid(config.clone()));
+    for host in ["github.com", "retail.ghe.com", "git-hub.example.org"] {
+        config["host"] = json!(host);
+        assert!(valid(config.clone()));
+    }
+}
+
+#[test]
+fn credentials_cannot_select_an_arbitrary_url_or_ip() {
+    let mut config = retail();
+    config["credentialsSecretRef"] = json!({"name":"github-reader"});
+    for host in [
+        "",
+        "GITHUB.com",
+        "localhost",
+        "127.0.0.1",
+        "127.1",
+        "127.0x1",
+        "[::1]",
+        "example.123",
+        "https://github.com",
+        "user@github.com",
+        "github.com:443",
+        "github.com/api/v3",
+        "github.com?query",
+        "github.com#fragment",
+        "github.com.",
+        "github.com\n",
+        "git..example.org",
+        ".github.com",
+        "git-.example.org",
+        "-git.example.org",
+        "git_hub.example.org",
+        "é.example.org",
+    ] {
+        config["host"] = json!(host);
+        assert!(!valid(config.clone()), "accepted host {host:?}");
+    }
+    let label = "a".repeat(63);
+    let longest = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+    config["host"] = json!(longest);
+    assert!(valid(config.clone()));
+    config["host"] = json!(format!("{longest}a"));
+    assert!(!valid(config.clone()));
+    config["host"] = json!(format!("{label}a.example.org"));
+    assert!(!valid(config));
 }
