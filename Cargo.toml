@@ -10,18 +10,28 @@ publish = false
 [dependencies]
 async-stream = "=0.3.6"
 async-trait = "=0.1.92"
+base64 = "=0.22.1"
+httpdate = "=1.0.3"
+pem = "=3.0.6"
+rand = "=0.10.4"
+ring = "=0.17.14"
+time = { version = "=0.3.55", features = ["parsing", "formatting"] }
 bytes = "=1.12.1"
 connectrpc = "=0.9.1"
 prokrust-connector-sdk = { version = "=0.4.1", git = "https://github.com/prokrust-ai/connector-sdk", rev = "f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93", features = ["controller"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.151"
-reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "stream", "json"] }
 sha2 = "=0.11.0"
 hex = "=0.4.3"
 jsonschema = { version = "=0.58.5", default-features = false }
-tokio = { version = "=1.53.2", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "=1.53.2", features = ["macros", "rt-multi-thread", "time", "fs", "sync", "io-util"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
+tokio = { version = "=1.53.2", features = ["net"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "pem", "crypto"] }
 futures-util = "=0.3.34"
 http = "=1.6.0"
 prokrust-connector-sdk = { version = "=0.4.1", git = "https://github.com/prokrust-ai/connector-sdk", rev = "f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93", features = ["conformance"] }

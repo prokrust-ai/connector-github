@@ -23,7 +23,7 @@ spec:
         status: {}
       schema:
         openAPIV3Schema:
-          description: "Reads public files at one GitHub commit and verifies their sizes and SHA-256 digests."
+          description: "Reads files at one GitHub commit and verifies their sizes and SHA-256 digests."
           type: object
           required: [spec]
           properties:
@@ -33,6 +33,8 @@ spec:
               x-kubernetes-validations:
                 - rule: self == oldSelf
                   message: Connection spec is immutable
+                - rule: "!has(self.host) || self.host == 'github.com' || has(self.credentialsSecretRef)"
+                  message: Hosts other than github.com require credentialsSecretRef
               required: [repository, commit, files]
               properties:
                 placementTemplateRef:
@@ -41,10 +43,26 @@ spec:
                   required: [name]
                   properties:
                     name: {description: Name of the placement template in the workspace policy., type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
-                repository: {"description": "Names the public repository as owner/repository. The connector reads raw.githubusercontent.com without credentials.", "type": "string", "maxLength": 140, "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$"}
+                host:
+                  description: "GitHub web hostname. Defaults to github.com. For Enterprise Cloud use the tenant hostname ending in .ghe.com. For Enterprise Server use the server hostname. Supply a lowercase DNS name without a scheme, port or path."
+                  type: string
+                  maxLength: 253
+                  pattern: '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+                credentialsSecretRef:
+                  description: "Selects source credentials in this workspace. Required for private repositories and all hosts other than github.com. Omit for anonymous public reads on github.com."
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      description: "Name of a Secret containing host and repository plus either token or the GitHub App keys app-id, installation-id and private-key.pem. Enterprise Server also accepts ca.crt for a private CA."
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9][a-z0-9.-]*[a-z0-9]$|^[a-z0-9]$'
+                repository: {"description": "Names the GitHub repository as owner/repository. When using credentials, match the repository in the Secret.", "type": "string", "maxLength": 140, "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$"}
                 commit: {"description": "Pins the repository to one full lowercase Git commit SHA. Branch names and tags are not accepted.", "type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[0-9a-f]{40}$"}
                 files:
-                  description: Lists the public files the workspace can select. Each path must be unique. Use the same commit for every file.
+                  description: Lists the files the workspace can select. Each path must be unique. Use the same commit for every file.
                   type: array
                   minItems: 1
                   maxItems: 64
