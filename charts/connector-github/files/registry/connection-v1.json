@@ -86,18 +86,16 @@
     "files"
   ],
   "additionalProperties": false,
-  "anyOf": [
-    {
-      "properties": {
-        "host": {
-          "const": "github.com"
-        }
+  "if": {
+    "properties": {
+      "host": {
+        "const": "github.com"
       }
-    },
-    {
-      "required": [
-        "credentialsSecretRef"
-      ]
     }
-  ]
+  },
+  "else": {
+    "required": [
+      "credentialsSecretRef"
+    ]
+  }
 }
