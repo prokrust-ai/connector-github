@@ -1962,7 +1962,7 @@ dependencies = [
 [[package]]
 name = "prokrust-connector-sdk"
 version = "0.4.1"
-source = "git+https://github.com/prokrust-ai/connector-sdk?rev=f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93#f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93"
+source = "git+https://github.com/prokrust-ai/connector-sdk?rev=75c9d760fe999b953279e912e521b05285bbc5fc#75c9d760fe999b953279e912e521b05285bbc5fc"
 dependencies = [
  "async-stream",
  "async-trait",
