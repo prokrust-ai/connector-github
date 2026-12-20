@@ -1,0 +1,30 @@
+[package]
+name = "prokrust-connector-github"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "Apache-2.0"
+repository = "https://github.com/prokrust-ai/connector-github"
+publish = false
+
+[dependencies]
+async-stream = "=0.3.6"
+async-trait = "=0.1.92"
+bytes = "=1.12.1"
+connectrpc = "=0.9.1"
+prokrust-connector-sdk = { version = "=0.4.1", git = "https://github.com/prokrust-ai/connector-sdk", rev = "f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93", features = ["controller"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.151"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+sha2 = "=0.11.0"
+hex = "=0.4.3"
+jsonschema = { version = "=0.58.5", default-features = false }
+tokio = { version = "=1.53.2", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+futures-util = "=0.3.34"
+http = "=1.6.0"
+prokrust-connector-sdk = { version = "=0.4.1", git = "https://github.com/prokrust-ai/connector-sdk", rev = "f7fb57e3e113846e1c7d2d04c0519ee67e5f7f93", features = ["conformance"] }
+
+[lints.rust]
+unsafe_code = "forbid"
